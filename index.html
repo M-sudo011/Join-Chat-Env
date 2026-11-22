@@ -713,7 +713,8 @@ let application = null;
 let applicationEditing = false;
 let replacement = null;
 let reviewEdit = null;
-let chatReviewSheet = null;
+let chatEdit = null;
+const photoMessages = new WeakMap();
 let reviewSavedTimer;
 let reviewTimer;
 const demoReviewDelay = 7000;
@@ -776,6 +777,7 @@ function saveDraft() {
   writeDraft({
     version: 1, task, field: field?.key, mode: mode === 'welcome-back' ? savedMode : mode, previousMode, editing,
     application, applicationEditing, replacement, reviewEdit,
+    chatEdit: chatEdit && { ...chatEdit, pendingPhoto: photoData(chatEdit.pendingPhoto) },
     answers, personalDrafts, licenseDraft, carDraft, documents: savedDocuments, pendingPhoto: photoData(pendingPhoto),
   }).then(() => showDraftStatus('پیش‌نویس روی دستگاه ذخیره شد'))
     .catch(() => showDraftStatus('ذخیره پیش‌نویس انجام نشد'));
@@ -806,6 +808,7 @@ function restoreDraft(draft) {
   applicationEditing = Boolean(application && (draft.applicationEditing || legacyCorrection));
   replacement = draft.replacement || (legacyCorrection ? { key: 'license', side: application.flagSide } : null);
   reviewEdit = draft.reviewEdit ?? null;
+  chatEdit = draft.chatEdit ? { ...draft.chatEdit, pendingPhoto: photoPreview(draft.chatEdit.pendingPhoto) } : null;
   if (reviewEdit?.fieldKey === 'identity') {
     reviewEdit = { ...reviewEdit, fieldKey: 'birthCertificate', draft: {} };
   }
@@ -823,7 +826,7 @@ function showRestoredPhotos(key) {
   if (!restoredPhotoSections.delete(key)) return;
   for (const side of imageKeys(key)) {
     const photo = documents[key].images[side];
-    if (photo) driver(imageLabel(key, side), { photo });
+    if (photo) showSavedPhoto(key, side, photo);
   }
 }
 
@@ -833,13 +836,25 @@ function continueDraft() {
     openApplicationStatus();
     return;
   }
-  mode = savedMode === 'tasks' ? previousMode : savedMode;
+  mode = chatEdit ? savedMode : savedMode === 'tasks' ? previousMode : savedMode;
+  for (const item of fields) {
+    if (answers[item.key]) showSavedAnswer(item);
+  }
+  for (const key of Object.keys(documents)) {
+    if (documents[key].type) showSavedDocumentType(key);
+    showRestoredPhotos(key);
+    if (documents[key].details) showDocumentSummary(key, 'قبلاً ثبت شد.');
+  }
+  if (chatEdit?.key) {
+    if (chatEdit.key === 'car') openCarReview();
+    else openLicenseReview();
+    return;
+  }
   if (replacement) {
     if (mode === 'photo' && pendingPhoto) previewPhoto(pendingPhoto);
     else askPhoto();
     return;
   }
-  showRestoredPhotos(task);
   if (reviewEdit && mode === 'review') {
     if (task === 'car') openCarReview();
     else openLicenseReview();
@@ -1006,7 +1021,8 @@ function startPhotoReplacement(key, side) {
 
 function returnToFinalReview(saved = false) {
   if (!reviewEdit) return;
-  const { key, fieldKey, side } = reviewEdit;
+  const { key, fieldKey, side, awaitingCarPhotos } = reviewEdit;
+  if (awaitingCarPhotos && !isComplete('car')) return;
   const target = fieldKey ? '[data-edit-field="' + fieldKey + '"]' : side ?
     '[data-replace-section="' + key + '"][data-replace-side="' + side + '"]' : '[data-edit-section="' + key + '"]';
   reviewEdit = null;
@@ -1100,32 +1116,12 @@ function addMessage(who, text, options = {}) {
   bubble.className = 'message ' + who;
   bubble.setAttribute('aria-label', (who === 'driver' ? 'راننده، ' : 'تپسی، ') + text);
   bubble.textContent = text;
-  if (options.photo?.url) {
-    const image = document.createElement('img');
-    image.className = 'bubble-photo';
-    image.src = options.photo.url;
-    image.alt = 'تصویر انتخاب‌شده';
-    bubble.append(image);
-  }
-  if (options.photo?.sample) {
-    const sample = document.createElement('div');
-    sample.className = 'sample';
-    sample.textContent = 'تصویر نمونه';
-    bubble.append(sample);
-  }
+  if (options.photo) appendPhoto(bubble, options.photo);
   if (options.documentDetails) {
     bubble.classList.add('document-summary');
     bubble.insertAdjacentHTML('beforeend', reviewValues(options.documentDetails));
   }
-  if (options.edit) {
-    const edit = document.createElement('button');
-    edit.className = 'editor message-action secondary-action';
-    edit.type = 'button';
-    edit.innerHTML = chatIcon('edit') + '<span>ویرایش</span>';
-    if (options.editLabel) edit.setAttribute('aria-label', options.editLabel);
-    edit.addEventListener('click', options.edit);
-    bubble.append(edit);
-  }
+  if (options.edit) addEditor(bubble, options.edit, 'ویرایش', options.editLabel);
   if (options.photoGuide) {
     const { key, side, label } = options.photoGuide;
     const guide = document.createElement('button');
@@ -1133,7 +1129,7 @@ function addMessage(who, text, options = {}) {
     guide.type = 'button';
     guide.innerHTML = chatIcon('help') + '<span>راهنمای گرفتن عکس</span>';
     guide.addEventListener('click', () => {
-      if (isBotTyping) return;
+      if (isBotTyping || showingProgress || key !== task || side !== nextImage() || mode !== 'upload') return;
       guide.remove();
       showPhotoGuide(key, side, label);
     });
@@ -1145,6 +1141,56 @@ function addMessage(who, text, options = {}) {
   }
   transcript.append(bubble);
   scrollToLatestMessage();
+  return bubble;
+}
+
+function appendPhoto(bubble, photo) {
+  if (photo.url) {
+    const image = document.createElement('img');
+    image.className = 'bubble-photo';
+    image.src = photo.url;
+    image.alt = 'تصویر انتخاب‌شده';
+    bubble.append(image);
+  } else if (photo.sample) {
+    const sample = document.createElement('div');
+    sample.className = 'sample';
+    sample.textContent = 'تصویر نمونه';
+    bubble.append(sample);
+  }
+}
+
+function addEditor(bubble, action, label, accessibleLabel) {
+  const edit = document.createElement('button');
+  edit.className = 'editor message-action secondary-action';
+  edit.type = 'button';
+  edit.innerHTML = chatIcon('edit') + '<span>' + label + '</span>';
+  if (accessibleLabel) edit.setAttribute('aria-label', accessibleLabel);
+  edit.addEventListener('click', action);
+  bubble.append(edit);
+  return edit;
+}
+
+function showSavedPhoto(key, side, photo, replacing = false) {
+  const id = key + ':' + side;
+  const previous = transcript.querySelector('[data-saved-photo="' + id + '"]');
+  const label = imageLabel(key, side);
+  let bubble = replacing && previous ? previous : photoMessages.get(photo);
+  if (previous && previous !== bubble) {
+    delete previous.dataset.savedPhoto;
+    previous.querySelector('.editor')?.remove();
+  }
+  if (bubble) {
+    bubble.textContent = label;
+    bubble.setAttribute('aria-label', 'راننده، ' + label);
+    appendPhoto(bubble, photo);
+  } else {
+    bubble = driver(label, { photo });
+  }
+  bubble.dataset.savedPhoto = id;
+  addEditor(bubble, () => {
+    if (!imageKeys(key).includes(side) || documents[key].images[side] !== photo || !startChatEdit()) return;
+    startPhotoReplacement(key, side);
+  }, 'تغییر عکس', 'تغییر عکس ' + label);
 }
 
 function scrollToLatestMessage() {
@@ -1266,7 +1312,9 @@ function smallAction(label, action) {
 }
 
 function controls() {
+  if (reviewEdit?.awaitingCarPhotos) return '';
   if (reviewEdit) return '<div class="tools">' + smallAction('بازگشت به مرور', 'cancel-review-edit') + '</div>';
+  if (chatEdit) return '<div class="tools">' + smallAction('انصراف از ویرایش', 'cancel-chat-edit') + '</div>';
   if (replacement) return '<div class="tools">' + smallAction('بازگشت به مرور اطلاعات', 'cancel-replacement') + '</div>';
   const documentBack = task !== 'live' && ['upload', 'photo'].includes(mode) &&
     !(task === 'car' && Object.hasOwn(carExtraPhotos, nextImage()))
@@ -1316,7 +1364,7 @@ function renderCityResults() {
     const coverage = city.covered.length
       ? '<span class="city-coverage">تحت پوشش · ' + escape(city.covered.join('، ')) + '</span>'
       : '';
-    const current = reviewEdit && city.name === answers.city;
+    const current = editing && city.name === answers.city;
     return '<button class="city-result" type="button" data-city="' + escape(city.name) + '"' +
       (current ? ' aria-current="true"' : '') + '>' + escape(city.name) +
       (current ? '<span class="city-coverage">انتخاب فعلی</span>' : '') + coverage + '</button>';
@@ -1332,15 +1380,17 @@ function renderCityResults() {
 function openCityPicker() {
   citySearch.value = '';
   renderCityResults();
-  cityPicker.querySelector('[data-edit-close]').textContent = reviewEdit ? 'بازگشت به مرور' : 'بستن';
+  cityPicker.querySelector('[data-edit-close]').textContent = reviewEdit ? 'بازگشت به مرور' :
+    chatEdit ? 'انصراف از ویرایش' : 'بستن';
   cityPicker.showModal();
 }
 
 for (const sheet of [cityPicker, licenseReview, carReview]) {
   const cancelReviewEdit = event => {
-    if (!reviewEdit) return;
+    if (!reviewEdit && !chatEdit) return;
     event.preventDefault();
-    returnToFinalReview();
+    if (reviewEdit) returnToFinalReview();
+    else if (sheet === cityPicker || chatEdit.key) returnToChatStep();
   };
   sheet.querySelector('[data-edit-close]').addEventListener('click', cancelReviewEdit);
   sheet.addEventListener('cancel', cancelReviewEdit);
@@ -1360,7 +1410,7 @@ function renderIdleComposer(hint = 'یکی از جواب‌ها رو انتخا�
 }
 
 function inputForField() {
-  const draft = reviewEdit?.draft ?? personalDrafts;
+  const draft = reviewEdit?.draft ?? chatEdit?.draft ?? personalDrafts;
   const value = draft[field.key] ?? answers[field.key] ?? '';
   const label = escape(field.label);
   const hint = ' placeholder="' + label + ' رو وارد کن" aria-label="' + label + '"';
@@ -1372,14 +1422,19 @@ function render(persist = true) {
   const complete = Object.keys(tasks).filter(isComplete).length;
   const reviewAction = applicationEditing ? 'مرور و ارسال مجدد' : 'مرور و ارسال';
   progress.textContent = application ? reviewLabels[application.phase] : persian(complete) + ' از ۴ بخش';
-  progressTrigger.disabled = Boolean(reviewEdit);
+  progressTrigger.disabled = Boolean(reviewEdit || chatEdit);
   progressTrigger.querySelector('[data-progress-label]').textContent = application ? 'وضعیت ثبت‌نام' : 'پیشرفت ثبت‌نام';
   progressTrigger.setAttribute('aria-controls', application ? 'application-status' : 'registration-chat-history');
   if (application) progressTrigger.setAttribute('aria-haspopup', 'dialog');
   else progressTrigger.removeAttribute('aria-haspopup');
   if (persist) saveDraft();
   if (isBotTyping) return;
-  history.querySelectorAll('button.editor').forEach(button => { button.disabled = Boolean(application || reviewEdit); });
+  history.querySelectorAll('button.editor').forEach(button => {
+    const savedPhoto = button.closest('[data-saved-photo]')?.dataset.savedPhoto;
+    const [key, side] = savedPhoto?.split(':') ?? [];
+    button.disabled = Boolean(application || reviewEdit || chatEdit || mode === 'welcome-back' ||
+      (key && (!imageKeys(key).includes(side) || !documents[key].images[side])));
+  });
   history.querySelectorAll('.photo-guide').forEach(button => { button.disabled = Boolean(application && !applicationEditing); });
   history.querySelectorAll('.progress-widget').forEach(renderProgressWidget);
   renderIdleComposer();
@@ -1387,7 +1442,7 @@ function render(persist = true) {
     renderProgressControls();
   } else if (mode === 'welcome-back') {
     let label = application ? 'مشاهده وضعیت ثبت‌نام' : 'ادامه ثبت‌نام';
-    if (applicationEditing || replacement || reviewEdit) label = 'ادامه ویرایش ثبت‌نام';
+    if (applicationEditing || replacement || reviewEdit || chatEdit) label = 'ادامه ویرایش ثبت‌نام';
     suggestions.innerHTML = options('ثبت‌نام قبلی روی این دستگاه ذخیره شده', option(label, 'continue-draft')) +
       '<div class="tools">' + smallAction('شروع دوباره', 'reset-draft') + '</div>';
   } else if (mode === 'submitted') {
@@ -1410,7 +1465,7 @@ function render(persist = true) {
     suggestions.querySelector('#choose-city').onclick = openCityPicker;
   } else if (mode === 'field') {
     composer.innerHTML = '<form><div class="entry">' + inputForField() +
-      '<button class="send" type="submit">' + (reviewEdit ? 'ذخیره تغییرات' : 'ارسال') +
+      '<button class="send" type="submit">' + (reviewEdit || chatEdit ? 'ذخیره تغییرات' : 'ارسال') +
       '</button></div><div class="error" role="alert"></div></form>';
     composer.querySelector('form').onsubmit = submitAnswer;
     suggestions.innerHTML = controls();
@@ -1471,6 +1526,73 @@ function nextField() {
   }
 }
 
+function showSavedAnswer(item) {
+  const value = answers[item.key];
+  const old = transcript.querySelector('[data-saved-answer="' + item.key + '"]');
+  if (old) {
+    delete old.dataset.savedAnswer;
+    old.querySelector('.editor')?.remove();
+  }
+  const visibleValue = item.key === 'birthCertificate' ? maskBirthCertificate(value) : value;
+  const bubble = driver(visibleValue, {
+    edit: () => editAnswerFromChat(item),
+    editLabel: 'ویرایش ' + item.label,
+  });
+  bubble.dataset.savedAnswer = item.key;
+}
+
+function editAnswerFromChat(item) {
+  if (!startChatEdit()) return;
+  askField(item, true);
+  render();
+}
+
+function startChatEdit(key = null) {
+  if (isBotTyping || application || reviewEdit || chatEdit || mode === 'welcome-back') return false;
+  chatEdit = {
+    key, task, fieldKey: field?.key, mode, previousMode, editing, showingProgress,
+    pendingPhoto, draft: {}, photoSide: task === 'car' && nextImage('car'),
+  };
+  showingProgress = false;
+  return true;
+}
+
+function returnToChatStep(saved = false, changedType = null) {
+  const origin = chatEdit;
+  if (!origin) return;
+  chatEdit = null;
+  replacement = null;
+  if (cameraSheet.open) closeCamera();
+  for (const sheet of [cityPicker, birthPicker, carReview, licenseReview]) {
+    if (sheet.open) sheet.close();
+  }
+  ({ task, mode, previousMode, editing, showingProgress, pendingPhoto } = origin);
+  field = fields.find(item => item.key === origin.fieldKey) || null;
+  const wasExtraPhoto = Object.hasOwn(carExtraPhotos, origin.photoSide);
+  const photoMode = mode === 'tasks' ? previousMode : mode;
+  if (saved && origin.key === 'car' && wasExtraPhoto && ['upload', 'photo'].includes(photoMode) && !nextImage('car')) {
+    pendingPhoto = null;
+    if (mode === 'tasks') previousMode = 'done';
+    else mode = 'done';
+  }
+  if (changedType && task === changedType && ['doctype', 'upload', 'photo', 'review'].includes(photoMode)) {
+    pendingPhoto = null;
+    if (mode === 'tasks') previousMode = 'upload';
+    else mode = 'upload';
+  }
+  if (!showingProgress) {
+    if (mode === 'field') bot(editing ? field.label + ' رو دوباره بفرست.' : field.question);
+    else if (mode === 'upload') askPhoto();
+    else if (mode === 'photo' && pendingPhoto) {
+      if (!photoMessages.has(pendingPhoto)) {
+        photoMessages.set(pendingPhoto, driver(imageLabel(), { photo: pendingPhoto }));
+      }
+      bot('این تصویر رو استفاده کنیم؟');
+    }
+  }
+  render();
+}
+
 function submitAnswer(event) {
   event.preventDefault();
   commitAnswer(composer.querySelector('#answer').value);
@@ -1484,11 +1606,14 @@ function commitAnswer(answer) {
   const feedback = application?.feedback?.find(item => item.kind === answered.key);
   if (feedback && application.phase === 'correction') feedback.edited = value !== feedback.original;
   delete personalDrafts[answered.key];
-  const visibleValue = answered.key === 'birthCertificate' ? maskBirthCertificate(value) : value;
-  driver(visibleValue, { edit: () => { askField(answered, true); render(); } });
+  showSavedAnswer(answered);
   bot(editing ? 'اصلاح شد.' : 'ثبت شد.');
   if (reviewEdit) {
     returnToFinalReview(true);
+    return;
+  }
+  if (chatEdit) {
+    returnToChatStep();
     return;
   }
   if (editing) mode = Object.keys(tasks).every(isComplete) ? 'done' : 'fields';
@@ -1499,7 +1624,7 @@ function commitAnswer(answer) {
 composer.addEventListener('input', event => {
   const input = event.target;
   if (mode === 'field' && input.id === 'answer') {
-    const draft = reviewEdit?.draft ?? personalDrafts;
+    const draft = reviewEdit?.draft ?? chatEdit?.draft ?? personalDrafts;
     draft[field.key] = input.value;
   } else return;
   saveDraft();
@@ -1564,7 +1689,7 @@ async function openCamera() {
   else if (side !== 'inspection' && documents[task].type === 'card') shape = 'card';
 
   cameraView.dataset.shape = shape;
-  cameraSheet.querySelector('[data-camera-close]').textContent = reviewEdit ? 'بازگشت به مرور' : 'بستن';
+  cameraSheet.querySelector('[data-camera-close]').textContent = reviewEdit && !reviewEdit.awaitingCarPhotos ? 'بازگشت به مرور' : 'بستن';
   cameraSheet.querySelector('#camera-title').textContent = imageLabel();
   cameraSheet.querySelector('#camera-hint').textContent = isFace
     ? 'صورتت رو وسط قاب بگذار و به دوربین نگاه کن.'
@@ -1627,7 +1752,7 @@ function captureCameraPhoto() {
 }
 
 function cancelCamera() {
-  if (reviewEdit) returnToFinalReview();
+  if (reviewEdit && !reviewEdit.awaitingCarPhotos) returnToFinalReview();
   else closeCamera();
 }
 
@@ -1645,7 +1770,7 @@ window.addEventListener('pagehide', () => { if (cameraSheet.open) closeCamera();
 
 function askPhoto() {
   mode = 'upload';
-  const currentPhoto = reviewEdit && replacement ? documents[task].images[replacement.side] : null;
+  const currentPhoto = replacement ? documents[task].images[replacement.side] : null;
   const prompt = currentPhoto ? 'این عکس فعلیه. ' : '';
   const side = nextImage();
   const label = imageLabel(task, side);
@@ -1675,7 +1800,7 @@ function showPhotoGuide(key, side, label) {
 
 function previewPhoto(photo) {
   pendingPhoto = photo.url ? photo : photoPreview(photo);
-  driver(imageLabel(), { photo: pendingPhoto });
+  photoMessages.set(pendingPhoto, driver(imageLabel(), { photo: pendingPhoto }));
   bot('این تصویر رو استفاده کنیم؟');
   mode = 'photo';
   render();
@@ -1685,6 +1810,7 @@ function acceptPhoto() {
   const side = nextImage();
   if (!side || !pendingPhoto) return;
   documents[task].images[side] = pendingPhoto;
+  showSavedPhoto(task, side, pendingPhoto, Boolean(replacement));
   pendingPhoto = null;
   if (replacement) {
     if (application?.phase === 'correction' && replacement.key === 'license' && replacement.side === application.flagSide) {
@@ -1696,6 +1822,7 @@ function acceptPhoto() {
     driver('تصویر جایگزین رو تأیید می‌کنم.');
     bot('تصویر جدید ذخیره شد.');
     if (reviewEdit) returnToFinalReview(true);
+    else if (chatEdit) returnToChatStep();
     return;
   }
   driver('بله، همین تصویر.');
@@ -1707,6 +1834,7 @@ function acceptPhoto() {
   } else if (task === 'car' && Object.hasOwn(carExtraPhotos, side)) {
     bot('تصویر معاینه فنی و عکس چهار طرف خودرو دریافت شد.');
     mode = 'done';
+    if (reviewEdit?.awaitingCarPhotos) returnToFinalReview(true);
   } else {
     bot('تصویرها دریافت شد. اطلاعات نمونه رو بررسی کن و اگه لازم بود تغییر بده.');
     mode = 'review';
@@ -1839,11 +1967,9 @@ birthPicker.querySelector('[data-birthdate-confirm]').addEventListener('click', 
   const value = [dateDigits(year), dateDigits(month, 2), dateDigits(day, 2)].join('/');
   licenseReviewForm.querySelector('#birthdate-value').value = value;
   licenseReviewForm.querySelector('[data-birthdate-display]').textContent = value;
-  if (!chatReviewSheet) {
-    const draft = reviewEdit?.draft ?? licenseDraft;
-    draft[birthdateLabel] = value;
-    saveDraft();
-  }
+  const draft = reviewEdit?.draft ?? chatEdit?.draft ?? licenseDraft;
+  draft[birthdateLabel] = value;
+  saveDraft();
   birthPicker.close();
 });
 
@@ -1900,7 +2026,7 @@ function buildCarReview(details) {
     '<section class="car-owner"><h3>اطلاعات مالک</h3><label class="car-field">نام مالک<input name="owner" required value="' +
     escape(details['نام مالک'] || '') + '"></label><label class="car-field">کد ملی مالک<input name="owner-id" inputmode="numeric" required value="' +
     escape(details['کد ملی مالک'] || '') + '"></label></section></div>';
-  const draft = reviewEdit?.draft ?? (chatReviewSheet ? {} : carDraft);
+  const draft = reviewEdit?.draft ?? chatEdit?.draft ?? carDraft;
   for (const [name, value] of Object.entries(draft)) {
     const input = carReviewForm.elements.namedItem(name);
     if (input) input.value = value;
@@ -1920,18 +2046,17 @@ function syncPlateType() {
 function openCarReview() {
   const details = documents.car.details || sampleDetails.car;
   buildCarReview(details);
-  carReviewForm.querySelector('[type="submit"]').textContent = reviewEdit || chatReviewSheet ? 'ذخیره تغییرات' : 'تأیید اطلاعات خودرو';
+  carReviewForm.querySelector('[type="submit"]').textContent = reviewEdit || chatEdit ? 'ذخیره تغییرات' : 'تأیید اطلاعات خودرو';
   carReview.querySelector('[data-car-review-back]').textContent = reviewEdit ? 'بازگشت به مرور' :
-    chatReviewSheet ? 'بازگشت به گفت‌وگو' : 'بازگشت به عکس مدرک';
+    chatEdit ? 'انصراف از ویرایش' : 'بازگشت به عکس مدرک';
   carReview.querySelector('[data-car-error]').textContent = '';
   carReview.showModal();
   carReviewFields.scrollTop = 0;
 }
 
 function saveCarField(event) {
-  if (chatReviewSheet) return;
   const { name, value } = event.target;
-  const draft = reviewEdit?.draft ?? carDraft;
+  const draft = reviewEdit?.draft ?? chatEdit?.draft ?? carDraft;
   if (!name || draft[name] === value) return;
   draft[name] = value;
   saveDraft();
@@ -1942,8 +2067,8 @@ carReview.querySelector('[data-car-review-back]').addEventListener('click', () =
     returnToFinalReview();
     return;
   }
-  if (chatReviewSheet) {
-    carReview.close();
+  if (chatEdit) {
+    returnToChatStep();
     return;
   }
   const side = documentImageKeys('car').at(-1);
@@ -1984,61 +2109,53 @@ carReviewForm.addEventListener('submit', event => {
   finishReview('car', details);
 });
 
-for (const sheet of [carReview, licenseReview]) {
-  sheet.addEventListener('close', () => {
-    if (chatReviewSheet === sheet && !sheet.open) chatReviewSheet = null;
-  });
-}
-
 function editDocumentFromChat(key) {
-  if (isBotTyping || application || reviewEdit || chatReviewSheet) return;
-  chatReviewSheet = key === 'car' ? carReview : licenseReview;
+  if (!documents[key].details || !startChatEdit(key)) return;
+  render();
   if (key === 'car') openCarReview();
   else openLicenseReview();
 }
 
-function finishReview(key, details) {
-  const editingDocument = Boolean(documents[key].details);
-  const editingFromChat = Boolean(chatReviewSheet);
-  const wasExtraPhoto = task === 'car' && ['upload', 'photo'].includes(mode) &&
-    Object.hasOwn(carExtraPhotos, nextImage());
-  chatReviewSheet = null;
-  documents[key].details = details;
-  const draft = key === 'car' ? carDraft : licenseDraft;
-  for (const name of Object.keys(draft)) delete draft[name];
-  driver(editingDocument ? 'تغییرات اطلاعات مدرک رو تأیید می‌کنم.' : 'اطلاعات مدرک رو تأیید می‌کنم.');
-  if (!editingFromChat) mode = 'done';
+function showDocumentSummary(key, status) {
   const title = key === 'car' ? titles(key) : 'اطلاعات گواهینامه';
-  const values = Object.fromEntries(Object.entries(details).map(([label, value]) =>
+  const values = Object.fromEntries(Object.entries(documents[key].details).map(([label, value]) =>
     [label === 'شماره شاسی' ? 'شماره VIN' : label, value]));
-  bot(title + (editingDocument ? ' به‌روزرسانی شد.' : ' دریافت شد.'), {
+  bot(title + ' ' + status, {
     documentDetails: values,
     edit: () => editDocumentFromChat(key),
     editLabel: 'ویرایش ' + title,
   });
+}
+
+function finishReview(key, details) {
+  const editingDocument = Boolean(documents[key].details);
+  documents[key].details = details;
+  if (!chatEdit && !reviewEdit) {
+    const draft = key === 'car' ? carDraft : licenseDraft;
+    for (const name of Object.keys(draft)) delete draft[name];
+  }
+  driver(editingDocument ? 'تغییرات اطلاعات مدرک رو تأیید می‌کنم.' : 'اطلاعات مدرک رو تأیید می‌کنم.');
+  showDocumentSummary(key, editingDocument ? 'به‌روزرسانی شد.' : 'دریافت شد.');
+  if (chatEdit) {
+    returnToChatStep(true);
+    return;
+  }
+  mode = 'done';
   if (key === 'car' && Object.hasOwn(carExtraPhotos, nextImage('car'))) {
-    if (!editingFromChat || !wasExtraPhoto) pendingPhoto = null;
-    task = 'car';
-    showingProgress = false;
-    reviewEdit = null;
-    replacement = null;
-    if (!pendingPhoto) askPhoto();
+    if (reviewEdit) reviewEdit.awaitingCarPhotos = true;
+    pendingPhoto = null;
+    askPhoto();
     render();
   } else if (reviewEdit) returnToFinalReview(true);
-  else {
-    if (key === 'car' && wasExtraPhoto) {
-      pendingPhoto = null;
-      mode = 'done';
-    }
-    render();
-  }
+  else render();
 }
 
 function openLicenseReview() {
-  const draft = reviewEdit?.draft ?? (chatReviewSheet ? {} : licenseDraft);
+  const draft = reviewEdit?.draft ?? chatEdit?.draft ?? licenseDraft;
   const details = { ...(documents.license.details || sampleDetails.license), ...draft };
-  licenseReview.querySelector('[data-edit-close]').textContent = reviewEdit ? 'بازگشت به مرور' : 'بستن';
-  licenseReviewForm.querySelector('[type="submit"]').textContent = reviewEdit || chatReviewSheet ? 'ذخیره تغییرات' : 'تأیید اطلاعات';
+  licenseReview.querySelector('[data-edit-close]').textContent = reviewEdit ? 'بازگشت به مرور' :
+    chatEdit ? 'انصراف از ویرایش' : 'بستن';
+  licenseReviewForm.querySelector('[type="submit"]').textContent = reviewEdit || chatEdit ? 'ذخیره تغییرات' : 'تأیید اطلاعات';
   const inputs = Object.entries(details).map(([label, value]) => {
     if (label === birthdateLabel) {
       return '<div><label for="birthdate-trigger">' + birthdateLabel + '</label>' +
@@ -2063,10 +2180,9 @@ function openLicenseReview() {
 }
 
 licenseReviewForm.addEventListener('input', event => {
-  if (chatReviewSheet) return;
   const label = event.target.dataset.reviewField;
   if (label) {
-    const draft = reviewEdit?.draft ?? licenseDraft;
+    const draft = reviewEdit?.draft ?? chatEdit?.draft ?? licenseDraft;
     draft[label] = event.target.value;
     saveDraft();
   }
@@ -2078,7 +2194,28 @@ function titles(key) {
 
 function askDocumentType() {
   mode = 'doctype';
-  bot(task === 'license' ? 'کارت گواهینامه داری یا رسیدش رو؟' : 'کارت خودرو رو داری یا برگ سبز؟');
+  const question = task === 'license' ? 'کارت گواهینامه داری یا رسیدش رو؟' : 'کارت خودرو رو داری یا برگ سبز؟';
+  bot(chatEdit ? question + ' اگه نوع مدرک رو تغییر بدی، عکس‌ها و اطلاعات همین مدرک رو دوباره باید ثبت کنی.' : question);
+}
+
+function showSavedDocumentType(key) {
+  const type = documents[key].type;
+  const old = transcript.querySelector('[data-saved-type="' + key + '"]');
+  if (old) {
+    delete old.dataset.savedType;
+    old.querySelector('.editor')?.remove();
+  }
+  const bubble = driver(documentTypes[key][type] + ' دارم.', {
+    edit: () => {
+      if (!startChatEdit()) return;
+      task = key;
+      pendingPhoto = null;
+      askDocumentType();
+      render();
+    },
+    editLabel: 'ویرایش نوع مدرک ' + titles(key),
+  });
+  bubble.dataset.savedType = key;
 }
 
 function chooseTask(key) {
@@ -2123,6 +2260,7 @@ function handleAction(action) {
     case 'reset-draft': resetDraft(); return;
     case 'final-review': openFinalReview(); return;
     case 'cancel-review-edit': returnToFinalReview(); return;
+    case 'cancel-chat-edit': returnToChatStep(); return;
     case 'cancel-replacement':
       replacement = null;
       pendingPhoto = null;
@@ -2135,21 +2273,36 @@ function handleAction(action) {
     case 'field': {
       const item = fields.find(entry => entry.key === key);
       const edit = Boolean(answers[key]);
+      if (edit && !reviewEdit && !application) {
+        editAnswerFromChat(item);
+        return;
+      }
       driver(edit ? 'می‌خوام «' + item.label + '» رو ویرایش کنم.' : 'می‌خوام «' + item.label + '» رو ثبت کنم.');
       askField(item, edit);
       break;
     }
-    case 'type':
-      if (documents[task].type && documents[task].type !== key) {
+    case 'type': {
+      const changed = documents[task].type && documents[task].type !== key;
+      if (changed) {
         documents[task].images = {};
         delete documents[task].details;
         const draft = task === 'car' ? carDraft : licenseDraft;
         for (const name of Object.keys(draft)) delete draft[name];
       }
       documents[task].type = key;
-      driver(documentTypes[task][key] + ' دارم.');
-      askPhoto();
+      showSavedDocumentType(task);
+      if (chatEdit) {
+        if (changed) bot('نوع مدرک به‌روزرسانی شد.');
+        returnToChatStep(Boolean(changed), changed ? task : null);
+        return;
+      }
+      if (nextImage()) askPhoto();
+      else {
+        mode = 'review';
+        bot('تصویرهای قبلی اینجا هستن. اطلاعات مدرک رو بررسی کن.');
+      }
       break;
+    }
     case 'back-to-document-type':
       pendingPhoto = null;
       askDocumentType();
