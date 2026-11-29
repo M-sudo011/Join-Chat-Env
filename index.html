@@ -1165,7 +1165,7 @@ function appendPhoto(bubble, photo) {
     const image = document.createElement('img');
     image.className = 'bubble-photo';
     image.src = photo.url;
-    image.alt = 'تصویر انتخاب‌شده';
+    image.alt = photo.alt ?? 'تصویر انتخاب‌شده';
     bubble.append(image);
   } else if (photo.sample) {
     const sample = document.createElement('div');
@@ -1813,10 +1813,14 @@ function showPhotoGuide(key, side, label) {
     bot(vehiclePhotoHint(side) + ' در نور کافی و از فاصله‌ای عکس بگیر که هیچ قسمتی از خودرو بیرون کادر نمونه.');
     return;
   }
+  const photo = key === 'license' && side === 'front' ? {
+    url: './assets/license-front-photo-guide.png',
+    alt: 'نمونهٔ عکس روی کارت گواهینامه با هر چهار گوشه داخل کادر دوربین',
+  } : null;
   bot('برای «' + label + '»، مدرک رو روی یه سطح صاف بذار. از روبه‌رو با نور کافی و بدون فلش عکس بگیر. ' +
     'هر چهار گوشه توی کادر باشن و نوشته‌ها خوانا باشن.\n\n' +
     'نمونه خوب: مدرک کامل توی کادره و نوشته‌ها بدون سایه و بازتاب دیده می‌شن.\n' +
-    'نمونه بد: یه گوشه از کادر بیرون افتاده یا نور روی نوشته‌ها افتاده و نمی‌شه خوندشون.');
+    'نمونه بد: یه گوشه از کادر بیرون افتاده یا نور روی نوشته‌ها افتاده و نمی‌شه خوندشون.', { photo });
 }
 
 function previewPhoto(photo) {
