@@ -123,7 +123,8 @@
   background: var(--surface-accent-soft);
   color: var(--content-accent);
 }
-#join-chat .photo-guide { margin-top: var(--space-8); }
+#join-chat :is(.photo-guide, .license-guide) { margin-top: var(--space-8); }
+#join-chat .message-heading { margin: 0 0 var(--space-8); font: inherit; font-weight: var(--weight-semibold); }
 #join-chat .older{align-self:center;border:0;background:transparent;font-size:11px;color:var(--content-secondary);padding:8px}
 #join-chat .composer{background:var(--surface-primary);padding:var(--space-8) var(--space-16);box-shadow:var(--shadow-sheet);border-top:1px solid var(--border-primary)}
 #join-chat .reply-title{font-size:12px;margin-bottom:7px;color:var(--content-secondary)}
@@ -679,6 +680,7 @@ const documentTypes = {
   license: { card: 'کارت گواهینامه', receipt: 'رسید گواهینامه' },
   car: { card: 'کارت خودرو', green: 'برگ سبز' },
 };
+const licenseReceiptOption = 'بارگذاری رسید گواهینامه به جای گواهینامه';
 const carExtraPhotos = {
   inspection: 'تصویر معاینه فنی',
   exteriorFront: 'تصویر جلوی خودرو',
@@ -1114,22 +1116,36 @@ async function resetDraft() {
 function addMessage(who, text, options = {}) {
   const bubble = document.createElement('div');
   bubble.className = 'message ' + who;
-  bubble.setAttribute('aria-label', (who === 'driver' ? 'راننده، ' : 'تپسی، ') + text);
+  bubble.setAttribute('aria-label', (who === 'driver' ? 'راننده، ' : 'تپسی، ') +
+    (options.heading ? options.heading + '، ' : '') + text);
   bubble.textContent = text;
+  if (options.heading) {
+    const heading = document.createElement('h2');
+    heading.className = 'message-heading';
+    heading.textContent = options.heading;
+    bubble.prepend(heading);
+  }
   if (options.photo) appendPhoto(bubble, options.photo);
   if (options.documentDetails) {
     bubble.classList.add('document-summary');
     bubble.insertAdjacentHTML('beforeend', reviewValues(options.documentDetails));
   }
   if (options.edit) addEditor(bubble, options.edit, 'ویرایش', options.editLabel);
-  if (options.photoGuide) {
-    const { key, side, label } = options.photoGuide;
+  if (options.photoGuide || options.licenseGuide) {
+    const isLicenseGuide = options.licenseGuide;
     const guide = document.createElement('button');
-    guide.className = 'photo-guide message-action secondary-action';
+    guide.className = (isLicenseGuide ? 'license-guide' : 'photo-guide') + ' message-action secondary-action';
     guide.type = 'button';
-    guide.innerHTML = chatIcon('help') + '<span>راهنمای گرفتن عکس</span>';
+    guide.innerHTML = chatIcon('help') + (isLicenseGuide ? '<span>راهنما</span>' : '<span>راهنمای گرفتن عکس</span>');
+    if (isLicenseGuide) guide.setAttribute('aria-label', 'راهنمای گواهینامه و رسید گواهینامه');
     guide.addEventListener('click', () => {
-      if (isBotTyping || showingProgress || key !== task || side !== nextImage() || mode !== 'upload') return;
+      if (isBotTyping || showingProgress) return;
+      if (isLicenseGuide) {
+        if (task === 'license' && mode === 'doctype') showLicenseGuide();
+        return;
+      }
+      const { key, side, label } = options.photoGuide;
+      if (key !== task || side !== nextImage() || mode !== 'upload') return;
       guide.remove();
       showPhotoGuide(key, side, label);
     });
@@ -1436,6 +1452,10 @@ function render(persist = true) {
       (key && (!imageKeys(key).includes(side) || !documents[key].images[side])));
   });
   history.querySelectorAll('.photo-guide').forEach(button => { button.disabled = Boolean(application && !applicationEditing); });
+  const licenseGuides = [...history.querySelectorAll('.license-guide')];
+  licenseGuides.forEach(button => {
+    button.disabled = button !== licenseGuides.at(-1) || showingProgress || task !== 'license' || mode !== 'doctype';
+  });
   history.querySelectorAll('.progress-widget').forEach(renderProgressWidget);
   renderIdleComposer();
   if (showingProgress) {
@@ -1473,7 +1493,8 @@ function render(persist = true) {
     const buttons = fields.map(item => option(item.label, 'field:' + item.key, answers[item.key] ? 'ثبت شده ✓' : ''));
     suggestions.innerHTML = options('کدوم مورد رو ثبت یا ویرایش کنیم؟', buttons.join('')) + controls();
   } else if (mode === 'doctype') {
-    const buttons = Object.entries(documentTypes[task]).map(([key, label]) => option(label + ' دارم', 'type:' + key));
+    const buttons = Object.entries(documentTypes[task]).map(([key, label]) =>
+      option(task === 'license' && key === 'receipt' ? licenseReceiptOption : label + ' دارم', 'type:' + key));
     suggestions.innerHTML = options('', buttons.join('')) + controls();
   } else if (mode === 'upload') {
     renderIdleComposer('روش ارسال عکس رو انتخاب کن');
@@ -2195,7 +2216,15 @@ function titles(key) {
 function askDocumentType() {
   mode = 'doctype';
   const question = task === 'license' ? 'کارت گواهینامه داری یا رسیدش رو؟' : 'کارت خودرو رو داری یا برگ سبز؟';
-  bot(chatEdit ? question + ' اگه نوع مدرک رو تغییر بدی، عکس‌ها و اطلاعات همین مدرک رو دوباره باید ثبت کنی.' : question);
+  bot(chatEdit ? question + ' اگه نوع مدرک رو تغییر بدی، عکس‌ها و اطلاعات همین مدرک رو دوباره باید ثبت کنی.' : question,
+    { licenseGuide: task === 'license' });
+}
+
+function showLicenseGuide() {
+  driver('در مورد گواهینامه و رسید گواهینامه نیاز به راهنمایی دارم');
+  bot('اگر هنوز کارت گواهینامه برای شما صادر نشده یا به دستتان نرسیده، گزینه «' + licenseReceiptOption +
+    '» را انتخاب کنید.\n\nدر این حالت می‌توانید عکس رسید گواهینامه را ثبت کنید. رسید باید کامل داخل تصویر باشد و اطلاعات آن واضح و خوانا دیده شود. مراحل ثبت رسید، مشابه ثبت کارت گواهینامه است.',
+    { heading: 'اگر کارت گواهینامه را دریافت نکرده‌اید' });
 }
 
 function showSavedDocumentType(key) {
