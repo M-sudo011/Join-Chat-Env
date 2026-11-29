@@ -1809,6 +1809,16 @@ function askPhoto() {
 
 function showPhotoGuide(key, side, label) {
   driver('راهنمایی‌م کن چه عکسی خوبه.');
+  if (key === 'car' && side === 'single' && documents.car.type === 'green') {
+    bot('برگ سبز را روی یک سطح صاف قرار دهید و داخل کادر مشخص‌ شده نگه دارید. مطمئن شوید تصویر واضح است و همه اطلاعات برگ سبز داخل عکس دیده می‌شود. عکس باید بدون تاری و بدون انعکاس نور ثبت شود.\n' +
+      'عکس برگ سبز باید واضح باشد و همه اطلاعات آن کامل دیده شود.', {
+      photo: {
+        url: './assets/green-guide.png',
+        alt: 'نمونهٔ عکس برگ سبز خودرو با تمام سند داخل کادر دوربین',
+      },
+    });
+    return;
+  }
   if (key === 'car' && side !== 'inspection' && Object.hasOwn(carExtraPhotos, side)) {
     bot(vehiclePhotoHint(side) + ' در نور کافی و از فاصله‌ای عکس بگیر که هیچ قسمتی از خودرو بیرون کادر نمونه.');
     return;
