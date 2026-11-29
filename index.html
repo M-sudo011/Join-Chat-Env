@@ -205,7 +205,6 @@ body { margin: 0; background: var(--surface-secondary); }
 #join-chat .progress-trigger .sub { margin: 0; font-size: 10px; }
 #join-chat .progress-message { width: min(100%, 344px); max-width: 100%; white-space: normal; }
 #join-chat .progress-widget { margin-top: 6px; }
-#join-chat .progress-recap { margin: 0 0 var(--space-8); }
 #join-chat .sheet {
   width: min(460px, calc(100% - 24px));
   max-height: min(680px, calc(100dvh - 24px));
@@ -710,7 +709,6 @@ let mode = 'tasks';
 let previousMode = 'tasks';
 let editing = false;
 let pendingPhoto = null;
-let lastSavedItem = null;
 let application = null;
 let applicationEditing = false;
 let replacement = null;
@@ -778,7 +776,7 @@ function saveDraft() {
   }]));
   writeDraft({
     version: 1, task, field: field?.key, mode: mode === 'welcome-back' ? savedMode : mode, previousMode, editing,
-    application, applicationEditing, replacement, reviewEdit, lastSavedItem,
+    application, applicationEditing, replacement, reviewEdit,
     chatEdit: chatEdit && { ...chatEdit, pendingPhoto: photoData(chatEdit.pendingPhoto) },
     answers, personalDrafts, licenseDraft, carDraft, documents: savedDocuments, pendingPhoto: photoData(pendingPhoto),
   }).then(() => showDraftStatus('پیش‌نویس روی دستگاه ذخیره شد'))
@@ -819,7 +817,6 @@ function restoreDraft(draft) {
   }
   previousMode = draft.previousMode;
   pendingPhoto = photoPreview(draft.pendingPhoto);
-  lastSavedItem = draft.lastSavedItem ?? null;
   savedMode = draft.mode;
   mode = 'welcome-back';
   return true;
@@ -833,17 +830,13 @@ function showRestoredPhotos(key) {
   }
 }
 
-function draftResumeMode() {
-  return !chatEdit && savedMode === 'tasks' ? previousMode : savedMode;
-}
-
 function continueDraft() {
   if (application && !applicationEditing) {
     mode = 'submitted';
     openApplicationStatus();
     return;
   }
-  mode = draftResumeMode();
+  mode = chatEdit ? savedMode : savedMode === 'tasks' ? previousMode : savedMode;
   for (const item of fields) {
     if (answers[item.key]) showSavedAnswer(item);
   }
@@ -1121,8 +1114,7 @@ async function resetDraft() {
 function addMessage(who, text, options = {}) {
   const bubble = document.createElement('div');
   bubble.className = 'message ' + who;
-  const speaker = who === 'driver' ? 'راننده' : 'تپسی';
-  bubble.setAttribute('aria-label', text ? speaker + '، ' + text : speaker);
+  bubble.setAttribute('aria-label', (who === 'driver' ? 'راننده، ' : 'تپسی، ') + text);
   bubble.textContent = text;
   if (options.photo) appendPhoto(bubble, options.photo);
   if (options.documentDetails) {
@@ -1267,36 +1259,6 @@ function progressSteps(key) {
   return [Boolean(type), ...photoSteps, Boolean(details), ...extraSteps];
 }
 
-function progressPhotoLabel(key, side) {
-  const label = imageLabel(key, side);
-  return side === 'front' || side === 'back' ? 'عکس ' + label : label;
-}
-
-function documentDetailsLabel(key) {
-  return key === 'car' ? titles(key) : 'اطلاعات گواهینامه';
-}
-
-function progressNextStep(firstIncomplete) {
-  if (application) return 'حالا می‌تونی درخواستت رو از «وضعیت ثبت‌نام» پیگیری کنی.';
-  const step = mode === 'welcome-back' ? draftResumeMode() : mode === 'tasks' ? previousMode : mode;
-  if (chatEdit?.key) return 'حالا می‌تونی ویرایش «' + documentDetailsLabel(chatEdit.key) + '» رو ادامه بدی.';
-  if (step === 'field' && field) {
-    if (field.key === 'city') return 'حالا می‌تونی شهر فعالیتت رو انتخاب کنی.';
-    return 'حالا می‌تونی «' + field.label + '» رو وارد کنی.';
-  }
-  if (step === 'doctype') return 'حالا می‌تونی نوع مدرک «' + titles(task) + '» رو انتخاب کنی.';
-  if (step === 'review') return 'حالا می‌تونی «' + documentDetailsLabel(task) + '» رو بررسی و تأیید کنی.';
-  if (step === 'upload' || step === 'photo') {
-    const side = nextImage();
-    if (side) {
-      const action = step === 'photo' && pendingPhoto ? 'تأیید کنی' : task === 'live' ? 'بگیری' : 'بفرستی';
-      return 'حالا می‌تونی «' + progressPhotoLabel(task, side) + '» رو ' + action + '.';
-    }
-  }
-  if (firstIncomplete) return 'حالا می‌تونی از بخش «' + titles(firstIncomplete) + '» ادامه بدی.';
-  return 'حالا می‌تونی از «مرور و ارسال» اطلاعاتت رو بررسی و ارسال کنی.';
-}
-
 function createProgressWidget() {
   const widget = document.createElement('section');
   widget.className = 'progress-widget';
@@ -1307,11 +1269,7 @@ function createProgressWidget() {
 
 function renderProgressWidget(widget) {
   const keys = Object.keys(tasks);
-  const incomplete = keys.filter(key => !isComplete(key));
-  const complete = keys.length - incomplete.length;
-  const last = lastSavedItem ? 'آخرین موردی که ثبت کردی «' + lastSavedItem + '» بود.' :
-    keys.some(key => progressSteps(key).some(Boolean)) ? '' : 'هنوز موردی ثبت نکردی.';
-  const recap = [last, progressNextStep(incomplete[0])].filter(Boolean).map(escape).join('<br>');
+  const complete = keys.filter(isComplete).length;
   const segments = keys.map((_, index) => '<span class="progress-segment"' + (index < complete ? ' data-complete' : '') + '></span>').join('');
   const cards = keys.map(key => {
     const steps = progressSteps(key);
@@ -1325,8 +1283,7 @@ function renderProgressWidget(widget) {
       '<span class="progress-card-title">' + escape(titles(key)) + '</span>' +
       '<span class="progress-caption"' + (done ? ' data-complete>' + chatIcon('check') : '>') + status + '</span></span></div>';
   }).join('');
-  widget.innerHTML = '<p class="progress-recap">' + recap + '</p>' +
-    '<div class="sub">' + persian(complete) + ' از ' + persian(keys.length) + ' بخش تکمیل شده</div>' +
+  widget.innerHTML = '<div class="sub">' + persian(complete) + ' از ' + persian(keys.length) + ' بخش تکمیل شده</div>' +
     '<div class="progress-segments" aria-hidden="true">' + segments + '</div>' +
     '<div class="progress-map" role="group" aria-label="بخش‌های ثبت‌نام">' + cards + '</div>';
 }
@@ -1340,7 +1297,7 @@ progressTrigger.addEventListener('click', () => {
   }
   showingProgress = true;
   driver('بهم بگو کدوم مدارک رو پر کردم');
-  bot('', { progressWidget: true });
+  bot('اینجا می‌تونی ببینی چه چیزهایی ثبت شده و چه چیزهایی هنوز باقی مونده.', { progressWidget: true });
 });
 
 function option(label, action, status = '') {
@@ -1646,7 +1603,6 @@ function commitAnswer(answer) {
   if (!value) return;
   const answered = field;
   answers[answered.key] = value;
-  lastSavedItem = answered.label;
   const feedback = application?.feedback?.find(item => item.kind === answered.key);
   if (feedback && application.phase === 'correction') feedback.edited = value !== feedback.original;
   delete personalDrafts[answered.key];
@@ -1854,7 +1810,6 @@ function acceptPhoto() {
   const side = nextImage();
   if (!side || !pendingPhoto) return;
   documents[task].images[side] = pendingPhoto;
-  lastSavedItem = progressPhotoLabel(task, side);
   showSavedPhoto(task, side, pendingPhoto, Boolean(replacement));
   pendingPhoto = null;
   if (replacement) {
@@ -2162,7 +2117,7 @@ function editDocumentFromChat(key) {
 }
 
 function showDocumentSummary(key, status) {
-  const title = documentDetailsLabel(key);
+  const title = key === 'car' ? titles(key) : 'اطلاعات گواهینامه';
   const values = Object.fromEntries(Object.entries(documents[key].details).map(([label, value]) =>
     [label === 'شماره شاسی' ? 'شماره VIN' : label, value]));
   bot(title + ' ' + status, {
@@ -2175,7 +2130,6 @@ function showDocumentSummary(key, status) {
 function finishReview(key, details) {
   const editingDocument = Boolean(documents[key].details);
   documents[key].details = details;
-  lastSavedItem = documentDetailsLabel(key);
   if (!chatEdit && !reviewEdit) {
     const draft = key === 'car' ? carDraft : licenseDraft;
     for (const name of Object.keys(draft)) delete draft[name];
@@ -2336,7 +2290,6 @@ function handleAction(action) {
         for (const name of Object.keys(draft)) delete draft[name];
       }
       documents[task].type = key;
-      lastSavedItem = 'انتخاب ' + documentTypes[task][key];
       showSavedDocumentType(task);
       if (chatEdit) {
         if (changed) bot('نوع مدرک به‌روزرسانی شد.');
